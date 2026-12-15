@@ -10,12 +10,60 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  build-check:
+  bioc-config:
+    name: Resolve Bioconductor versions
     runs-on: ubuntu-latest
-    container: bioconductor/bioconductor_docker:devel
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.versions.outputs.matrix }}
+    steps:
+      - name: Match R and Bioconductor releases
+        id: versions
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 https://bioconductor.org/config.yaml -o bioc.yaml
+          ruby -ryaml -rjson <<'RUBY'
+          config = YAML.load_file("bioc.yaml")
+          release = config.fetch("release_version")
+          major, minor = release.split(".").map(&:to_i)
+          channels = {
+            "devel" => config.fetch("devel_version"),
+            "release" => release,
+            "oldrel" => "#{major}.#{minor - 1}"
+          }
+          checks = channels.flat_map do |channel, bioc|
+            r = config.fetch("r_ver_for_bioc_ver").fetch(bioc)
+            platforms = channel == "release" ? %w[ubuntu macos windows] : %w[ubuntu]
+            platforms.map do |platform|
+              job = { os: "#{platform}-latest", channel: channel, r: r, bioc: bioc }
+              if platform == "ubuntu"
+                tag = channel == "devel" ? "devel" : "RELEASE_#{bioc.tr('.', '_')}"
+                job[:container] = "bioconductor/bioconductor_docker:#{tag}"
+              end
+              job
+            end
+          end
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |output|
+            output.puts("matrix=#{JSON.generate(include: checks)}")
+          end
+          RUBY
+
+  build-check:
+    name: ${{ matrix.os }}-${{ matrix.channel }} (R ${{ matrix.r }}, Bioc ${{ matrix.bioc }})
+    needs: bioc-config
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.bioc-config.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 75
     env:
+      R_BIOC_VERSION: ${{ matrix.bioc }}
       NOT_CRAN: true
       TZ: UTC
 
@@ -25,7 +73,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install dependencies
+      # The Bioconductor images already include R and Pandoc.
+      - uses: r-lib/actions/setup-r@v2
+        if: runner.os != 'Linux'
+        with:
+          r-version: ${{ matrix.r }}
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-pandoc@v2
+        if: runner.os != 'Linux'
+
+      - name: Install dependencies on macOS and Windows
+        if: runner.os != 'Linux'
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: |
+            any::rcmdcheck
+            any::BiocManager
+          needs: check
+
+      - name: Install dependencies in Bioconductor image
+        if: runner.os == 'Linux'
         shell: Rscript {0}
         run: |
           if (!requireNamespace("BiocManager", quietly = TRUE)) {
@@ -52,6 +120,8 @@ jobs:
       - name: Show package versions
         shell: Rscript {0}
         run: |
+          stopifnot(as.character(BiocManager::version()) == Sys.getenv("R_BIOC_VERSION"))
+          stopifnot(rmarkdown::pandoc_available())
           sessionInfo()
           for (pkg in c("BiocParallel", "BH")) {
             version <- if (requireNamespace(pkg, quietly = TRUE)) {
@@ -62,6 +132,7 @@ jobs:
             message(pkg, " ", version)
           }
 
+      # Build the vignettes into inst/doc, then skip only the second rendering.
       - name: Run CMD check
         env:
           _R_CHECK_CRAN_INCOMING_: false
@@ -69,7 +140,7 @@ jobs:
           options(crayon.enabled = TRUE)
           rcmdcheck::rcmdcheck(
               args = c("--no-manual", "--no-vignettes", "--timings"),
-              build_args = c("--no-manual", "--no-build-vignettes", "--no-resave-data"),
+              build_args = c("--no-manual", "--no-resave-data"),
               error_on = "warning",
               check_dir = "check"
           )
@@ -77,6 +148,7 @@ jobs:
 
       - name: Reveal testthat details
         if: always()
+        shell: bash
         run: |
           if [ -d check ]; then
             find check -name "testthat.Rout*" -exec cat '{}' ';'
