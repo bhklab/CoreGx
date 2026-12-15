@@ -1,0 +1,83 @@
+# Generated with biocthis::use_bioc_github_action(biocdocker = "devel",
+#   testthat = TRUE, covr = FALSE, pkgdown = FALSE, docker = FALSE).
+# Adapted to complement the existing push and main/release PR workflows.
+name: R-CMD-check-bioc-devel-PR
+
+on:
+  pull_request:
+    branches: [devel]
+
+permissions:
+  contents: read
+
+jobs:
+  build-check:
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    timeout-minutes: 45
+    env:
+      NOT_CRAN: true
+      TZ: UTC
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        shell: Rscript {0}
+        run: |
+          if (!requireNamespace("BiocManager", quietly = TRUE)) {
+            install.packages("BiocManager", repos = "https://cloud.r-project.org")
+          }
+          options(repos = BiocManager::repositories())
+          if (!requireNamespace("remotes", quietly = TRUE)) {
+            install.packages("remotes")
+          }
+          # Reuse the image's BiocParallel. When a source install is needed,
+          # newer BH headers conflict with BiocParallel's vendored Boost 1.87.
+          if (requireNamespace("BiocParallel", quietly = TRUE)) {
+            message("Using BiocParallel already installed in the image")
+          } else {
+            message("Installing BiocParallel with the BH 1.87.0-1 source-build fallback")
+            remotes::install_version("BH", version = "1.87.0-1", upgrade = "never")
+            BiocManager::install("BiocParallel", ask = FALSE, update = FALSE)
+          }
+          if (!requireNamespace("rcmdcheck", quietly = TRUE)) {
+            install.packages("rcmdcheck")
+          }
+          remotes::install_deps(dependencies = TRUE, upgrade = "never")
+
+      - name: Show package versions
+        shell: Rscript {0}
+        run: |
+          sessionInfo()
+          for (pkg in c("BiocParallel", "BH")) {
+            version <- if (requireNamespace(pkg, quietly = TRUE)) {
+              as.character(packageVersion(pkg))
+            } else {
+              "not installed"
+            }
+            message(pkg, " ", version)
+          }
+
+      - name: Run CMD check
+        env:
+          _R_CHECK_CRAN_INCOMING_: false
+        run: |
+          options(crayon.enabled = TRUE)
+          rcmdcheck::rcmdcheck(
+              args = c("--no-manual", "--no-vignettes", "--timings"),
+              build_args = c("--no-manual", "--no-build-vignettes", "--no-resave-data"),
+              error_on = "warning",
+              check_dir = "check"
+          )
+        shell: Rscript {0}
+
+      - name: Reveal testthat details
+        if: always()
+        run: |
+          if [ -d check ]; then
+            find check -name "testthat.Rout*" -exec cat '{}' ';'
+          fi
