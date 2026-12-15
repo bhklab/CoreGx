@@ -116,32 +116,36 @@ testthat::test_that("`subset,LongTable-method` doesn't produce non-existing assa
     }
 })
 
-testthat::test_that("`subset,LongTable-method` doesn't miss assay observations for either selected row/columns", {
+testthat::test_that("`subset,LongTable-method` retains exactly the observed assay rows", {
     all_assays <- assays(tre, key = FALSE, withDimnames = TRUE)
-    select_row_idx <- sample.int(n = dim(tre)[1], size = 1, replace = FALSE)
-    sub_tre <- subset(tre, i = select_row_idx)
-    select_row <- rowData(tre)[select_row_idx, rowIDs(tre), with = FALSE]
-    for (a in seq_along(all_assays)) {
-        assay_sub1 <- assay(sub_tre, a, key = FALSE, withDimnames = TRUE)
-        assay_sub2 <- all_assays[[a]][select_row, ]
-        testthat::expect_equal(assay_sub1, assay_sub2)
+    row_ids <- rowIDs(tre)
+    col_ids <- colIDs(tre)
+    missing_row <- match("Vinblastine::0.003:NA:65", rownames(tre))
+    missing_col <- match("SR", colnames(tre))
+
+    compare_assays <- function(sub_tre, ids, join_cols) {
+        for (name in names(all_assays)) {
+            actual <- assay(sub_tre, name, key = FALSE, withDimnames = TRUE)
+            expected <- all_assays[[name]][ids, on = join_cols, nomatch = 0L]
+            testthat::expect_equal(actual, expected)
+        }
     }
-    select_col_idx <- sample.int(n = dim(tre)[2], size = 1, replace = FALSE)
-    sub_tre <- subset(tre, j = select_col_idx)
-    select_col <- colData(tre)[select_col_idx, colIDs(tre), with = FALSE]
-    assay_names <- assayNames(sub_tre)
-    for (a in seq_along(assay_names)) {
-        assay_sub1 <- assay(sub_tre, a, key = FALSE, withDimnames = TRUE)
-        assay_sub2 <- all_assays[[a]][sampleid == select_col, ]
-        testthat::expect_equal(assay_sub1, assay_sub2)
-    }
-    sub_tre <- tre[select_row_idx, select_col_idx]
-    select_both <- cbind(select_row, select_col)
-    for (a in seq_along(assay_names)) {
-        assay_sub1 <- assay(sub_tre, a, key = FALSE, withDimnames = TRUE)
-        assay_sub2 <- all_assays[[a]][select_both, ]
-        testthat::expect_equal(assay_sub1, assay_sub2)
-    }
+
+    select_row <- rowData(tre)[missing_row, ..row_ids]
+    select_col <- colData(tre)[missing_col, ..col_ids]
+    compare_assays(subset(tre, i = missing_row), select_row, row_ids)
+    compare_assays(subset(tre, j = missing_col), select_col, col_ids)
+
+    join_cols <- c(row_ids, col_ids)
+    observed <- tre[1L, 1L]
+    testthat::expect_gt(nrow(assay(observed, "sensitivity")), 0L)
+    observed_ids <- cbind(rowData(tre)[1L, ..row_ids], colData(tre)[1L, ..col_ids])
+    compare_assays(observed, observed_ids, join_cols)
+
+    # Both keys exist individually, but there was no measurement for this pair.
+    unobserved <- tre[missing_row, missing_col]
+    testthat::expect_equal(nrow(assay(unobserved, "sensitivity")), 0L)
+    compare_assays(unobserved, cbind(select_row, select_col), join_cols)
 })
 
 testthat::test_that("`subset,LongTable-method` subset indexing behaves the same as data.table", {
