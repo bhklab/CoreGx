@@ -1529,7 +1529,7 @@ setMethod(sensitivityProfiles, "CoreSet", function(object) {
 .rebuildProfiles <- function(object) {
     profDT <- object$profiles
     rowCols <- lapply(rowIDs(object)[
-        !grepl("treatment[0-9]*dose|drug[0-9]*dose", rowIDs(object))
+        !grepl("^dose$|treatment[0-9]*dose|drug[0-9]*dose", rowIDs(object))
     ], as.name)
     colCols <- lapply(colIDs(object), as.name)
     trt <- bquote(paste(..(rowCols), sep=":"), splice=TRUE)

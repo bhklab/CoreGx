@@ -226,3 +226,40 @@ testthat::test_that("`assayCols,LongTable-method` retrieves specified assay's co
     testthat::expect_error({ assayCols(tre, i = (length(assayNames(tre))) + 1) })
     testthat::expect_error({ assayCols(tre, i = paste0(assayNames(tre), collapse = "")) })
 })
+
+testthat::test_that("profile experiment IDs exclude the CCLE dose key", {
+    for (dose_id in c("dose", "treatment1dose")) {
+        raw <- data.table(
+            treatmentid = rep("D1", 2),
+            sampleid = rep("S1", 2),
+            dose = c(0.1, 1),
+            viability = c(93, 54)
+        )
+        setnames(raw, "dose", dose_id)
+        tre <- TreatmentResponseExperiment(
+            rowData = unique(raw[, c("treatmentid", dose_id), with=FALSE]),
+            rowIDs = c("treatmentid", dose_id),
+            colData = data.table(sampleid = "S1"),
+            colIDs = "sampleid",
+            assays = list(sensitivity = raw),
+            assayIDs = list(sensitivity = c("treatmentid", "sampleid", dose_id))
+        )
+        assay(tre, "profiles") <- data.table(
+            treatmentid = "D1", sampleid = "S1", aac_recomputed = 27
+        )
+
+        object <- CoreGx:::.CoreSet(
+            treatment = data.frame(treatmentid = "D1", row.names = "D1"),
+            sample = data.frame(sampleid = "S1", row.names = "S1"),
+            treatmentResponse = tre
+        )
+        testthat::expect_equal(
+            sensitivityProfiles(object),
+            data.table(exp_id = "D1_S1", aac_recomputed = 27)
+        )
+        testthat::expect_equal(
+            assay(treatmentResponse(object), "sensitivity", metadata = FALSE)[[dose_id]],
+            raw[[dose_id]]
+        )
+    }
+})
